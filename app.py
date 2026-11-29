@@ -1,4 +1,3 @@
-```python
 import streamlit as st
 import tensorflow as tf
 import numpy as np
@@ -480,4 +479,3 @@ st.divider()
 st.caption(
     "Fire and Smoke Detection | VGG16 | TensorFlow | Grad-CAM"
 )
-```
