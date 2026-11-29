@@ -3,16 +3,18 @@ import tensorflow as tf
 import numpy as np
 import cv2
 import urllib.request
-import shutil
+import hashlib
 import zipfile
+import shutil
+import tempfile
 
-from PIL import Image, UnidentifiedImageError
 from pathlib import Path
+from PIL import Image, UnidentifiedImageError
 
 
-# --------------------------------
-# APPLICATION CONFIGURATION
-# --------------------------------
+# ==================================================
+# 1. APPLICATION CONFIGURATION
+# ==================================================
 
 st.set_page_config(
     page_title="Fire and Smoke Detection",
@@ -23,20 +25,56 @@ st.set_page_config(
 CLASS_NAMES = ["Fire", "Neutral", "Smoke"]
 IMG_SIZE = (224, 224)
 
-MODEL_PATH = Path(__file__).parent / "fire_smoke_detection_model.keras"
-
-TEMP_MODEL_PATH = MODEL_PATH.with_suffix(".download")
-
 MODEL_URL = (
     "https://github.com/pallepraneetha076/"
     "Fire-Smoke-Detection/releases/download/"
     "v1.0.0/fire_smoke_detection_model.keras"
 )
 
+EXPECTED_SHA256 = (
+    "8f96af84d8ac65bf9adeafee9deaf3a5"
+    "a1137cfbc0b0396d541752a20959d7ae"
+)
 
-# --------------------------------
-# MODEL VALIDATION
-# --------------------------------
+# Use temporary storage instead of the GitHub source directory.
+
+MODEL_DIRECTORY = Path(tempfile.gettempdir()) / "fire_smoke_detection"
+
+MODEL_PATH = MODEL_DIRECTORY / "fire_smoke_detection_model.keras"
+TEMP_MODEL_PATH = MODEL_DIRECTORY / "fire_smoke_detection_model.download"
+
+
+# ==================================================
+# 2. MODEL VALIDATION
+# ==================================================
+
+def calculate_sha256(file_path):
+
+    sha256 = hashlib.sha256()
+
+    with open(file_path, "rb") as file:
+
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            sha256.update(chunk)
+
+    return sha256.hexdigest()
+
+
+def validate_model_file(file_path):
+
+    if not file_path.exists():
+        return False
+
+    if file_path.stat().st_size == 0:
+        return False
+
+    if not zipfile.is_zipfile(file_path):
+        return False
+
+    actual_hash = calculate_sha256(file_path)
+
+    return actual_hash == EXPECTED_SHA256
+
 
 def validate_model(model):
 
@@ -48,117 +86,122 @@ def validate_model(model):
     return model
 
 
-# --------------------------------
-# DOWNLOAD AND LOAD MODEL
-# --------------------------------
+# ==================================================
+# 3. DOWNLOAD AND LOAD MODEL
+# ==================================================
 
 @st.cache_resource
 def load_model():
 
-    # First check whether a valid local model already exists.
+    MODEL_DIRECTORY.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    # Check whether a valid model already exists.
 
     if MODEL_PATH.exists():
 
-        try:
-
-            model = tf.keras.models.load_model(
-                MODEL_PATH,
-                compile=False
-            )
-
-            return validate_model(model)
-
-        except Exception:
-
+        if not validate_model_file(MODEL_PATH):
             MODEL_PATH.unlink(missing_ok=True)
 
-    # Download model to a temporary file.
+    # Download only when a valid local model is unavailable.
+
+    if not MODEL_PATH.exists():
+
+        TEMP_MODEL_PATH.unlink(missing_ok=True)
+
+        try:
+
+            with st.spinner("Downloading trained AI model..."):
+
+                with urllib.request.urlopen(
+                    MODEL_URL,
+                    timeout=180
+                ) as response:
+
+                    if response.status != 200:
+                        raise RuntimeError(
+                            f"Download failed: HTTP {response.status}"
+                        )
+
+                    expected_size = response.headers.get(
+                        "Content-Length"
+                    )
+
+                    with open(TEMP_MODEL_PATH, "wb") as file:
+                        shutil.copyfileobj(response, file)
+
+                # Verify downloaded file size.
+
+                if not TEMP_MODEL_PATH.exists():
+                    raise RuntimeError("Model download failed.")
+
+                actual_size = TEMP_MODEL_PATH.stat().st_size
+
+                if actual_size == 0:
+                    raise RuntimeError("Downloaded model is empty.")
+
+                if expected_size and actual_size != int(expected_size):
+                    raise RuntimeError("Downloaded model is incomplete.")
+
+                # Verify model archive and SHA-256 checksum.
+
+                if not validate_model_file(TEMP_MODEL_PATH):
+                    raise RuntimeError(
+                        "Model verification failed. "
+                        "The downloaded file does not match the GitHub Release."
+                    )
+
+                # Rename BEFORE loading with Keras.
+
+                TEMP_MODEL_PATH.replace(MODEL_PATH)
+
+        except Exception as error:
+
+            TEMP_MODEL_PATH.unlink(missing_ok=True)
+            MODEL_PATH.unlink(missing_ok=True)
+
+            raise RuntimeError(
+                f"Unable to download or verify the model: {error}"
+            ) from error
+
+    # Load the verified .keras model.
 
     try:
 
-        with st.spinner("Downloading trained AI model..."):
-
-            with urllib.request.urlopen(
-                MODEL_URL,
-                timeout=120
-            ) as response:
-
-                if response.status != 200:
-                    raise RuntimeError(
-                        f"Download failed. HTTP status: {response.status}"
-                    )
-
-                expected_size = response.headers.get("Content-Length")
-
-                with open(TEMP_MODEL_PATH, "wb") as file:
-                    shutil.copyfileobj(response, file)
-
-            # Check downloaded file size.
-
-            if not TEMP_MODEL_PATH.exists():
-                raise RuntimeError("Model file was not downloaded.")
-
-            actual_size = TEMP_MODEL_PATH.stat().st_size
-
-            if actual_size == 0:
-                raise RuntimeError("Downloaded model file is empty.")
-
-            if expected_size and actual_size != int(expected_size):
-                raise RuntimeError("Downloaded model is incomplete.")
-
-            # Check whether the downloaded file is a valid ZIP archive.
-            # Keras .keras files use the ZIP archive format.
-
-            if not zipfile.is_zipfile(TEMP_MODEL_PATH):
-                raise RuntimeError(
-                    "Downloaded file is not a valid Keras model archive."
-                )
-
-            # Load and validate the downloaded model.
-
-            model = tf.keras.models.load_model(
-                TEMP_MODEL_PATH,
-                compile=False
-            )
-
-            validate_model(model)
-
-            # Move the validated file to its permanent location.
-
-            TEMP_MODEL_PATH.replace(MODEL_PATH)
-
-            return model
-
-    except Exception as e:
-
-        TEMP_MODEL_PATH.unlink(missing_ok=True)
-        MODEL_PATH.unlink(missing_ok=True)
-
-        st.error(
-            "Unable to download or load the trained model. "
-            "Please check the GitHub Release."
+        model = tf.keras.models.load_model(
+            MODEL_PATH,
+            compile=False
         )
 
-        st.exception(e)
-        st.stop()
+        return validate_model(model)
+
+    except Exception as error:
+
+        MODEL_PATH.unlink(missing_ok=True)
+
+        raise RuntimeError(
+            f"Unable to load the trained Keras model: {error}"
+        ) from error
 
 
-# Load model safely.
+# Initialize the model.
 
 try:
 
     model = load_model()
 
-except Exception as e:
+except Exception as error:
 
     st.error("The application could not initialize the AI model.")
-    st.exception(e)
+    st.exception(error)
     st.stop()
 
 
-# --------------------------------
-# GRAD-CAM IMPLEMENTATION
-# --------------------------------
+# ==================================================
+# 4. GRAD-CAM IMPLEMENTATION
+# ==================================================
 
 def generate_gradcam(image_array, class_index):
 
@@ -173,7 +216,7 @@ def generate_gradcam(image_array, class_index):
             ).output
         )
 
-        # Apply VGG16 preprocessing.
+        # Apply the same preprocessing used during training.
 
         preprocessed = tf.keras.applications.vgg16.preprocess_input(
             image_array
@@ -188,7 +231,7 @@ def generate_gradcam(image_array, class_index):
 
             tape.watch(conv_outputs)
 
-            # Continue through the original model's classification head.
+            # Continue through the VGG16 classification head.
 
             x = base_model.get_layer("block5_pool")(
                 conv_outputs
@@ -215,7 +258,9 @@ def generate_gradcam(image_array, class_index):
         )
 
         if gradients is None:
-            raise RuntimeError("Grad-CAM gradients could not be calculated.")
+            raise RuntimeError(
+                "Grad-CAM gradients could not be calculated."
+            )
 
         # Calculate channel importance weights.
 
@@ -226,7 +271,7 @@ def generate_gradcam(image_array, class_index):
 
         conv_outputs = conv_outputs[0]
 
-        # Generate heatmap.
+        # Generate the heatmap.
 
         heatmap = tf.reduce_sum(
             conv_outputs * weights,
@@ -235,9 +280,9 @@ def generate_gradcam(image_array, class_index):
 
         heatmap = tf.maximum(heatmap, 0)
 
-        max_value = tf.reduce_max(heatmap)
+        max_value = float(tf.reduce_max(heatmap).numpy())
 
-        if float(max_value.numpy()) <= 1e-8:
+        if max_value <= 1e-8:
             raise RuntimeError("Grad-CAM generated an empty heatmap.")
 
         heatmap = heatmap / max_value
@@ -249,16 +294,16 @@ def generate_gradcam(image_array, class_index):
 
         return heatmap
 
-    except Exception as e:
+    except Exception as error:
 
         raise RuntimeError(
-            f"Grad-CAM generation failed: {str(e)}"
-        ) from e
+            f"Grad-CAM generation failed: {error}"
+        ) from error
 
 
-# --------------------------------
-# APPLICATION INTERFACE
-# --------------------------------
+# ==================================================
+# 5. APPLICATION INTERFACE
+# ==================================================
 
 st.title("🔥 Fire and Smoke Detection System")
 
@@ -277,9 +322,9 @@ uploaded_file = st.file_uploader(
 )
 
 
-# --------------------------------
-# IMAGE PROCESSING
-# --------------------------------
+# ==================================================
+# 6. IMAGE PROCESSING
+# ==================================================
 
 if uploaded_file is not None:
 
@@ -319,16 +364,16 @@ if uploaded_file is not None:
 
         st.stop()
 
-    except Exception as e:
+    except Exception as error:
 
         st.error("An unexpected image-processing error occurred.")
-        st.exception(e)
+        st.exception(error)
         st.stop()
 
 
-    # --------------------------------
-    # PREDICTION
-    # --------------------------------
+    # ==================================================
+    # 7. IMAGE PREDICTION
+    # ==================================================
 
     if st.button("Analyze Image", type="primary"):
 
@@ -342,10 +387,14 @@ if uploaded_file is not None:
                 )[0]
 
                 if len(predictions) != len(CLASS_NAMES):
-                    raise ValueError("Unexpected prediction output.")
+                    raise ValueError(
+                        "Unexpected prediction output."
+                    )
 
                 if not np.all(np.isfinite(predictions)):
-                    raise ValueError("Model returned invalid predictions.")
+                    raise ValueError(
+                        "Model returned invalid predictions."
+                    )
 
                 predicted_class = int(
                     np.argmax(predictions)
@@ -358,9 +407,9 @@ if uploaded_file is not None:
                 predicted_label = CLASS_NAMES[predicted_class]
 
 
-            # --------------------------------
-            # DISPLAY PREDICTION
-            # --------------------------------
+            # ==================================================
+            # 8. DISPLAY PREDICTION RESULTS
+            # ==================================================
 
             st.divider()
 
@@ -388,9 +437,9 @@ if uploaded_file is not None:
                 st.progress(probability)
 
 
-            # --------------------------------
-            # GRAD-CAM VISUALIZATION
-            # --------------------------------
+            # ==================================================
+            # 9. GRAD-CAM VISUALIZATION
+            # ==================================================
 
             st.divider()
 
@@ -456,23 +505,23 @@ if uploaded_file is not None:
                 )
 
             st.info(
-                "Grad-CAM highlights image regions "
-                "that contributed to the model's prediction. "
-                "It does not guarantee that the prediction is correct."
+                "Grad-CAM highlights image regions that contributed "
+                "to the model's prediction. It does not guarantee "
+                "that the prediction is correct."
             )
 
-        except Exception as e:
+        except Exception as error:
 
             st.error(
                 "An error occurred while analyzing the image."
             )
 
-            st.exception(e)
+            st.exception(error)
 
 
-# --------------------------------
-# FOOTER
-# --------------------------------
+# ==================================================
+# 10. FOOTER
+# ==================================================
 
 st.divider()
 
