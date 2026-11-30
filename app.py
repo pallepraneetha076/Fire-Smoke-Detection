@@ -1,530 +1,760 @@
+import os
+import hashlib
+import urllib.request
+from collections import deque
+
 import streamlit as st
 import tensorflow as tf
 import numpy as np
 import cv2
-import urllib.request
-import hashlib
-import zipfile
-import shutil
-import tempfile
 
-from pathlib import Path
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
+from tensorflow.keras.applications.vgg16 import preprocess_input
+from tensorflow.keras.models import Model
+from streamlit_webrtc import webrtc_streamer, VideoTransformerBase
 
 
-# ==================================================
-# 1. APPLICATION CONFIGURATION
-# ==================================================
+# =========================================================
+# PAGE CONFIGURATION
+# =========================================================
 
 st.set_page_config(
-    page_title="Fire and Smoke Detection",
+    page_title="Fire & Smoke AI Detection",
     page_icon="🔥",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
+
+
+# =========================================================
+# BLUE DASHBOARD THEME
+# =========================================================
+
+st.markdown("""
+<style>
+.stApp {
+    background: linear-gradient(135deg, #061326, #0B1E35, #071629);
+    color: #F3F7FF;
+}
+
+header[data-testid="stHeader"] {
+    background: transparent;
+}
+
+#MainMenu, footer {
+    visibility: hidden;
+}
+
+.block-container {
+    max-width: 1320px;
+    padding: 2rem 2.5rem 3rem;
+}
+
+h1, h2, h3, h4, p, label {
+    color: #F3F7FF !important;
+}
+
+h1 {
+    font-weight: 900 !important;
+}
+
+h2, h3 {
+    font-weight: 800 !important;
+}
+
+[data-testid="stMetric"] {
+    background: linear-gradient(145deg, #142F50, #0D2039);
+    border: 1px solid #28517A;
+    border-radius: 17px;
+    padding: 20px;
+}
+
+[data-testid="stMetricLabel"] {
+    color: #AFC4DE !important;
+}
+
+[data-testid="stMetricValue"] {
+    color: #60C9FF !important;
+    font-weight: 900 !important;
+}
+
+.stRadio > div {
+    background: #102641;
+    border: 1px solid #2B5278;
+    border-radius: 14px;
+    padding: 15px;
+}
+
+.stRadio label {
+    color: #EAF4FF !important;
+}
+
+[data-testid="stFileUploader"] {
+    background: #102641;
+    border: 2px dashed #397EBA;
+    border-radius: 15px;
+    padding: 18px;
+}
+
+[data-testid="stFileUploader"] section {
+    background: transparent !important;
+}
+
+[data-testid="stFileUploader"] button {
+    background: #1C4E7B !important;
+    color: white !important;
+}
+
+.stButton > button {
+    background: linear-gradient(105deg, #2477E8, #168FCB);
+    color: white !important;
+    border: 1px solid #3A83BD;
+    border-radius: 12px;
+    padding: 12px 20px;
+    font-weight: 800;
+}
+
+.stButton > button:hover {
+    background: #1764D0;
+    border-color: #69DFFF;
+}
+
+[data-testid="stAlert"] {
+    background: #142B49 !important;
+    border: 1px solid #31577D !important;
+    border-radius: 13px !important;
+}
+
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] span {
+    color: #EAF4FF !important;
+}
+
+[data-testid="stImage"] img,
+video {
+    border-radius: 14px;
+    border: 1px solid #315779;
+}
+
+.stProgress > div > div {
+    background: #1B3553;
+}
+
+.stProgress > div > div > div {
+    background: linear-gradient(90deg, #2477E8, #42DDF5);
+}
+
+hr {
+    border-color: #294967 !important;
+    margin: 30px 0;
+}
+
+.stCaption {
+    color: #A8BCD5 !important;
+}
+
+@media (max-width: 768px) {
+    .block-container {
+        padding: 1rem;
+    }
+}
+</style>
+""", unsafe_allow_html=True)
+
+
+# =========================================================
+# MODEL CONFIGURATION
+# =========================================================
+
+MODEL_URL = (
+    "https://github.com/pallepraneetha076/Fire-Smoke-Detection/"
+    "releases/download/v1.0.0/fire_smoke_detection_model.keras"
+)
+
+MODEL_PATH = "fire_smoke_detection_model.keras"
+
+EXPECTED_SHA256 = (
+    "8f96af84d8ac65bf9adeafee9deaf3a5a1137cfbc0b0396d541752a20959d7ae"
 )
 
 CLASS_NAMES = ["Fire", "Neutral", "Smoke"]
 IMG_SIZE = (224, 224)
 
-MODEL_URL = (
-    "https://github.com/pallepraneetha076/"
-    "Fire-Smoke-Detection/releases/download/"
-    "v1.0.0/fire_smoke_detection_model.keras"
-)
 
-EXPECTED_SHA256 = (
-    "8f96af84d8ac65bf9adeafee9deaf3a5"
-    "a1137cfbc0b0396d541752a20959d7ae"
-)
+# =========================================================
+# MODEL DOWNLOAD AND VERIFICATION
+# =========================================================
 
-# Use temporary storage instead of the GitHub source directory.
-
-MODEL_DIRECTORY = Path(tempfile.gettempdir()) / "fire_smoke_detection"
-
-MODEL_PATH = MODEL_DIRECTORY / "fire_smoke_detection_model.keras"
-TEMP_MODEL_PATH = MODEL_DIRECTORY / "fire_smoke_detection_model.download"
-
-
-# ==================================================
-# 2. MODEL VALIDATION
-# ==================================================
-
-def calculate_sha256(file_path):
-
+def verify_sha256(file_path):
     sha256 = hashlib.sha256()
 
     with open(file_path, "rb") as file:
-
         for chunk in iter(lambda: file.read(1024 * 1024), b""):
             sha256.update(chunk)
 
     return sha256.hexdigest()
 
 
-def validate_model_file(file_path):
-
-    if not file_path.exists():
-        return False
-
-    if file_path.stat().st_size == 0:
-        return False
-
-    if not zipfile.is_zipfile(file_path):
-        return False
-
-    actual_hash = calculate_sha256(file_path)
-
-    return actual_hash == EXPECTED_SHA256
-
-
-def validate_model(model):
-
-    if model.output_shape[-1] != len(CLASS_NAMES):
-        raise ValueError(
-            "Model output does not match the three expected classes."
-        )
-
-    return model
-
-
-# ==================================================
-# 3. DOWNLOAD AND LOAD MODEL
-# ==================================================
-
 @st.cache_resource
 def load_model():
 
-    MODEL_DIRECTORY.mkdir(
-        parents=True,
-        exist_ok=True
+    if not os.path.exists(MODEL_PATH):
+        with st.spinner("Downloading VGG16 model..."):
+            urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
+
+    actual_hash = verify_sha256(MODEL_PATH)
+
+    if actual_hash != EXPECTED_SHA256:
+        raise ValueError("Model verification failed.")
+
+    return tf.keras.models.load_model(
+        MODEL_PATH,
+        compile=False
     )
 
-    # Check whether a valid model already exists.
-
-    if MODEL_PATH.exists():
-
-        if not validate_model_file(MODEL_PATH):
-            MODEL_PATH.unlink(missing_ok=True)
-
-    # Download only when a valid local model is unavailable.
-
-    if not MODEL_PATH.exists():
-
-        TEMP_MODEL_PATH.unlink(missing_ok=True)
-
-        try:
-
-            with st.spinner("Downloading trained AI model..."):
-
-                with urllib.request.urlopen(
-                    MODEL_URL,
-                    timeout=180
-                ) as response:
-
-                    if response.status != 200:
-                        raise RuntimeError(
-                            f"Download failed: HTTP {response.status}"
-                        )
-
-                    expected_size = response.headers.get(
-                        "Content-Length"
-                    )
-
-                    with open(TEMP_MODEL_PATH, "wb") as file:
-                        shutil.copyfileobj(response, file)
-
-                # Verify downloaded file size.
-
-                if not TEMP_MODEL_PATH.exists():
-                    raise RuntimeError("Model download failed.")
-
-                actual_size = TEMP_MODEL_PATH.stat().st_size
-
-                if actual_size == 0:
-                    raise RuntimeError("Downloaded model is empty.")
-
-                if expected_size and actual_size != int(expected_size):
-                    raise RuntimeError("Downloaded model is incomplete.")
-
-                # Verify model archive and SHA-256 checksum.
-
-                if not validate_model_file(TEMP_MODEL_PATH):
-                    raise RuntimeError(
-                        "Model verification failed. "
-                        "The downloaded file does not match the GitHub Release."
-                    )
-
-                # Rename BEFORE loading with Keras.
-
-                TEMP_MODEL_PATH.replace(MODEL_PATH)
-
-        except Exception as error:
-
-            TEMP_MODEL_PATH.unlink(missing_ok=True)
-            MODEL_PATH.unlink(missing_ok=True)
-
-            raise RuntimeError(
-                f"Unable to download or verify the model: {error}"
-            ) from error
-
-    # Load the verified .keras model.
-
-    try:
-
-        model = tf.keras.models.load_model(
-            MODEL_PATH,
-            compile=False
-        )
-
-        return validate_model(model)
-
-    except Exception as error:
-
-        MODEL_PATH.unlink(missing_ok=True)
-
-        raise RuntimeError(
-            f"Unable to load the trained Keras model: {error}"
-        ) from error
-
-
-# Initialize the model.
 
 try:
-
     model = load_model()
 
 except Exception as error:
-
-    st.error("The application could not initialize the AI model.")
-    st.exception(error)
+    st.error(f"Unable to load model: {error}")
     st.stop()
 
 
-# ==================================================
-# 4. GRAD-CAM IMPLEMENTATION
-# ==================================================
+# =========================================================
+# GRAD-CAM INITIALIZATION
+# =========================================================
 
-def generate_gradcam(image_array, class_index):
+try:
+    base_model = next(
+        layer for layer in model.layers
+        if isinstance(layer, tf.keras.Model)
+    )
+
+    base_index = model.layers.index(base_model)
+    classifier_layers = model.layers[base_index + 1:]
+
+    conv_layer = base_model.get_layer("block5_conv3")
+
+    feature_extractor = Model(
+        inputs=base_model.input,
+        outputs=conv_layer.output
+    )
+
+    tail_model = Model(
+        inputs=conv_layer.output,
+        outputs=base_model.output
+    )
+
+except Exception as error:
+    st.error(f"Unable to initialize Grad-CAM: {error}")
+    st.stop()
+
+
+# =========================================================
+# IMAGE PREPROCESSING
+# =========================================================
+
+def prepare_image(image):
+
+    image = image.convert("RGB").resize(IMG_SIZE)
+    array = np.array(image, dtype=np.float32)
+
+    return np.expand_dims(array, axis=0)
+
+
+# =========================================================
+# PREDICTION
+# =========================================================
+
+def predict_image(image):
+
+    processed = prepare_image(image)
+
+    predictions = model.predict(
+        processed,
+        verbose=0
+    )[0]
+
+    predicted_index = int(np.argmax(predictions))
+    predicted_class = CLASS_NAMES[predicted_index]
+    confidence = float(predictions[predicted_index]) * 100
+
+    return predicted_class, confidence, predictions
+
+
+# =========================================================
+# GRAD-CAM GENERATION
+# =========================================================
+
+def generate_gradcam(image, class_index):
+
+    raw_image = prepare_image(image)
+    vgg_input = preprocess_input(raw_image.copy())
+
+    with tf.GradientTape() as tape:
+
+        conv_outputs = feature_extractor(
+            vgg_input,
+            training=False
+        )
+
+        tape.watch(conv_outputs)
+
+        x = tail_model(
+            conv_outputs,
+            training=False
+        )
+
+        for layer in classifier_layers:
+            x = layer(x, training=False)
+
+        class_score = x[:, class_index]
+
+    gradients = tape.gradient(
+        class_score,
+        conv_outputs
+    )
+
+    if gradients is None:
+        raise ValueError(
+            "Grad-CAM gradients are unavailable. "
+            "Check the saved model architecture."
+        )
+
+    weights = tf.reduce_mean(
+        gradients,
+        axis=(1, 2),
+        keepdims=True
+    )
+
+    heatmap = tf.reduce_sum(
+        weights * conv_outputs,
+        axis=-1
+    )[0]
+
+    heatmap = tf.maximum(heatmap, 0)
+
+    max_value = tf.reduce_max(heatmap)
+
+    if float(max_value.numpy()) <= 1e-10:
+        raise ValueError(
+            "Grad-CAM produced an empty heatmap."
+        )
+
+    heatmap = heatmap / max_value
+    heatmap = heatmap.numpy()
+
+    heatmap = cv2.resize(
+        heatmap,
+        (image.width, image.height)
+    )
+
+    heatmap = np.uint8(255 * heatmap)
+
+    colored_heatmap = cv2.applyColorMap(
+        heatmap,
+        cv2.COLORMAP_JET
+    )
+
+    colored_heatmap = cv2.cvtColor(
+        colored_heatmap,
+        cv2.COLOR_BGR2RGB
+    )
+
+    original = np.array(image.convert("RGB"))
+
+    overlay = cv2.addWeighted(
+        original,
+        0.6,
+        colored_heatmap,
+        0.4,
+        0
+    )
+
+    return colored_heatmap, overlay
+
+
+# =========================================================
+# DISPLAY RESULTS
+# =========================================================
+
+def display_result(predicted_class, confidence, predictions):
+
+    if predicted_class == "Fire":
+        st.error(f"🔥 FIRE DETECTED — {confidence:.2f}% model score")
+
+    elif predicted_class == "Smoke":
+        st.warning(f"💨 SMOKE DETECTED — {confidence:.2f}% model score")
+
+    else:
+        st.success(f"✓ NORMAL / NEUTRAL — {confidence:.2f}% model score")
+
+    st.subheader("Class Confidence")
+
+    for name, score in zip(CLASS_NAMES, predictions):
+
+        percentage = float(score) * 100
+
+        st.write(f"**{name}: {percentage:.2f}%**")
+        st.progress(float(score))
+
+    st.caption(
+        "Model scores are not guaranteed real-world probabilities."
+    )
+
+
+# =========================================================
+# GRAD-CAM DISPLAY
+# =========================================================
+
+def display_gradcam(image, class_index):
+
+    st.subheader("Grad-CAM Explainability")
 
     try:
-
-        base_model = model.get_layer("vgg16")
-
-        feature_extractor = tf.keras.Model(
-            inputs=base_model.input,
-            outputs=base_model.get_layer(
-                "block5_conv3"
-            ).output
+        heatmap, overlay = generate_gradcam(
+            image,
+            class_index
         )
 
-        # Apply the same preprocessing used during training.
+        col1, col2, col3 = st.columns(3)
 
-        preprocessed = tf.keras.applications.vgg16.preprocess_input(
-            image_array
-        )
-
-        with tf.GradientTape() as tape:
-
-            conv_outputs = feature_extractor(
-                preprocessed,
-                training=False
+        with col1:
+            st.image(
+                image,
+                caption="Original Image",
+                use_container_width=True
             )
 
-            tape.watch(conv_outputs)
-
-            # Continue through the VGG16 classification head.
-
-            x = base_model.get_layer("block5_pool")(
-                conv_outputs
+        with col2:
+            st.image(
+                heatmap,
+                caption="Grad-CAM Heatmap",
+                use_container_width=True
             )
 
-            x = model.get_layer(
-                "global_average_pooling2d"
-            )(x)
-
-            x = model.get_layer("dropout")(
-                x,
-                training=False
+        with col3:
+            st.image(
+                overlay,
+                caption="Grad-CAM Overlay",
+                use_container_width=True
             )
 
-            predictions = model.get_layer("dense")(x)
-
-            class_score = predictions[:, class_index]
-
-        # Calculate gradients.
-
-        gradients = tape.gradient(
-            class_score,
-            conv_outputs
+        st.caption(
+            "Grad-CAM highlights image regions that influenced "
+            "the model's prediction. It does not prove that "
+            "the prediction is correct."
         )
-
-        if gradients is None:
-            raise RuntimeError(
-                "Grad-CAM gradients could not be calculated."
-            )
-
-        # Calculate channel importance weights.
-
-        weights = tf.reduce_mean(
-            gradients,
-            axis=(0, 1, 2)
-        )
-
-        conv_outputs = conv_outputs[0]
-
-        # Generate the heatmap.
-
-        heatmap = tf.reduce_sum(
-            conv_outputs * weights,
-            axis=-1
-        )
-
-        heatmap = tf.maximum(heatmap, 0)
-
-        max_value = float(tf.reduce_max(heatmap).numpy())
-
-        if max_value <= 1e-8:
-            raise RuntimeError("Grad-CAM generated an empty heatmap.")
-
-        heatmap = heatmap / max_value
-
-        heatmap = heatmap.numpy()
-
-        if not np.all(np.isfinite(heatmap)):
-            raise RuntimeError("Grad-CAM generated invalid values.")
-
-        return heatmap
 
     except Exception as error:
-
-        raise RuntimeError(
-            f"Grad-CAM generation failed: {error}"
-        ) from error
+        st.error(f"Grad-CAM could not be generated: {error}")
 
 
-# ==================================================
-# 5. APPLICATION INTERFACE
-# ==================================================
+# =========================================================
+# WEBCAM PROCESSOR
+# =========================================================
 
-st.title("🔥 Fire and Smoke Detection System")
+class FireSmokeVideoProcessor(VideoTransformerBase):
+
+    def __init__(self):
+
+        self.history = deque(maxlen=5)
+        self.last_prediction = "Waiting..."
+        self.last_confidence = 0.0
+        self.frame_count = 0
+
+    def transform(self, frame):
+
+        img = frame.to_ndarray(format="bgr24")
+        self.frame_count += 1
+
+        if self.frame_count % 10 == 0:
+
+            try:
+                rgb = cv2.cvtColor(
+                    img,
+                    cv2.COLOR_BGR2RGB
+                )
+
+                pil_image = Image.fromarray(rgb)
+
+                predicted_class, confidence, _ = predict_image(
+                    pil_image
+                )
+
+                self.history.append(
+                    (predicted_class, confidence)
+                )
+
+                recent = list(self.history)[-3:]
+
+                if len(recent) == 3:
+
+                    same_class = all(
+                        item[0] == predicted_class
+                        for item in recent
+                    )
+
+                    confident = all(
+                        item[1] >= 65
+                        for item in recent
+                    )
+
+                    if same_class and confident:
+                        self.last_prediction = predicted_class
+                        self.last_confidence = confidence
+
+                else:
+                    self.last_prediction = predicted_class
+                    self.last_confidence = confidence
+
+            except Exception:
+                pass
+
+        if self.last_prediction == "Fire":
+            label = "FIRE DETECTED"
+            color = (0, 0, 255)
+
+        elif self.last_prediction == "Smoke":
+            label = "SMOKE DETECTED"
+            color = (0, 165, 255)
+
+        elif self.last_prediction == "Neutral":
+            label = "NORMAL"
+            color = (0, 200, 100)
+
+        else:
+            label = "ANALYZING..."
+            color = (255, 255, 255)
+
+        cv2.rectangle(
+            img,
+            (10, 10),
+            (440, 65),
+            (15, 30, 50),
+            -1
+        )
+
+        cv2.putText(
+            img,
+            f"{label} | {self.last_confidence:.1f}%",
+            (20, 45),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            color,
+            2
+        )
+
+        return img
+
+
+# =========================================================
+# APPLICATION HEADER
+# =========================================================
+
+st.title("🔥 Fire & Smoke Detection System")
 
 st.write(
-    "An AI-powered image classification system "
-    "using VGG16 Transfer Learning and Grad-CAM."
+    "An AI-based fire and smoke classification application "
+    "using VGG16 Transfer Learning, TensorFlow and Grad-CAM."
 )
+
+st.caption(
+    "Deep Learning | Image Classification | Explainable AI"
+)
+
+
+# =========================================================
+# MODEL INFORMATION
+# =========================================================
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+    st.metric("AI Architecture", "VGG16")
+
+with col2:
+    st.metric("Framework", "TensorFlow")
+
+with col3:
+    st.metric("Explainability", "Grad-CAM")
+
 
 st.divider()
 
-st.subheader("Upload an Image")
 
-uploaded_file = st.file_uploader(
-    "Choose an image",
-    type=["jpg", "jpeg", "png"]
+# =========================================================
+# DETECTION MODE
+# =========================================================
+
+st.header("Detection Mode")
+
+mode = st.radio(
+    "Select Detection Mode",
+    ["Image Upload", "Live Webcam Detection"],
+    horizontal=True
 )
 
 
-# ==================================================
-# 6. IMAGE PROCESSING
-# ==================================================
+# =========================================================
+# IMAGE UPLOAD
+# =========================================================
 
-if uploaded_file is not None:
+if mode == "Image Upload":
 
-    try:
+    st.header("Image Analysis")
 
-        image = Image.open(uploaded_file)
+    st.write(
+        "Upload an image to classify it as Fire, Smoke or Neutral."
+    )
 
-        image.load()
+    uploaded_file = st.file_uploader(
+        "Upload your image",
+        type=["jpg", "jpeg", "png"]
+    )
 
-        image = image.convert("RGB")
+    if uploaded_file is not None:
 
-        st.subheader("Uploaded Image")
+        image = Image.open(uploaded_file).convert("RGB")
 
-        st.image(
-            image,
-            caption="Input Image",
-            width=400
-        )
+        col1, col2 = st.columns([1.2, 1])
 
-        resized_image = image.resize(IMG_SIZE)
+        with col1:
+            st.subheader("Uploaded Image")
+            st.image(
+                image,
+                use_container_width=True
+            )
 
-        image_array = np.array(
-            resized_image,
-            dtype=np.float32
-        )
+        with col2:
 
-        image_batch = np.expand_dims(
-            image_array,
-            axis=0
-        )
+            st.subheader("Image Information")
 
-    except (UnidentifiedImageError, OSError, ValueError):
+            st.write(f"**Width:** {image.width} pixels")
+            st.write(f"**Height:** {image.height} pixels")
+            st.write(f"**Format:** {uploaded_file.type}")
 
-        st.error(
-            "Invalid image file. Please upload a valid JPG, JPEG or PNG image."
-        )
+            if st.button(
+                "🔍 Analyze Image",
+                use_container_width=True
+            ):
 
-        st.stop()
+                with st.spinner("Analyzing image..."):
 
-    except Exception as error:
-
-        st.error("An unexpected image-processing error occurred.")
-        st.exception(error)
-        st.stop()
-
-
-    # ==================================================
-    # 7. IMAGE PREDICTION
-    # ==================================================
-
-    if st.button("Analyze Image", type="primary"):
-
-        try:
-
-            with st.spinner("Analyzing image..."):
-
-                predictions = model.predict(
-                    image_batch,
-                    verbose=0
-                )[0]
-
-                if len(predictions) != len(CLASS_NAMES):
-                    raise ValueError(
-                        "Unexpected prediction output."
+                    predicted_class, confidence, predictions = predict_image(
+                        image
                     )
 
-                if not np.all(np.isfinite(predictions)):
-                    raise ValueError(
-                        "Model returned invalid predictions."
-                    )
-
-                predicted_class = int(
-                    np.argmax(predictions)
+                st.session_state["prediction"] = (
+                    predicted_class,
+                    confidence,
+                    predictions
                 )
 
-                confidence = float(
-                    predictions[predicted_class] * 100
-                )
+                st.session_state["analyzed_image"] = image
 
-                predicted_label = CLASS_NAMES[predicted_class]
+        if (
+            "prediction" in st.session_state
+            and "analyzed_image" in st.session_state
+        ):
 
+            predicted_class, confidence, predictions = (
+                st.session_state["prediction"]
+            )
 
-            # ==================================================
-            # 8. DISPLAY PREDICTION RESULTS
-            # ==================================================
+            analyzed_image = st.session_state["analyzed_image"]
+
+            st.divider()
+            st.header("Detection Results")
+
+            display_result(
+                predicted_class,
+                confidence,
+                predictions
+            )
 
             st.divider()
 
-            st.subheader("Prediction Result")
-
-            st.success(
-                f"Detected Category: {predicted_label}"
+            display_gradcam(
+                analyzed_image,
+                CLASS_NAMES.index(predicted_class)
             )
 
-            st.metric(
-                "Prediction Confidence",
-                f"{confidence:.2f}%"
-            )
 
-            st.subheader("Class Probabilities")
+# =========================================================
+# WEBCAM
+# =========================================================
 
-            for index, class_name in enumerate(CLASS_NAMES):
+elif mode == "Live Webcam Detection":
 
-                probability = float(predictions[index])
+    st.header("Live Webcam Detection")
 
-                st.write(
-                    f"{class_name}: {probability * 100:.2f}%"
-                )
+    webrtc_streamer(
+        key="fire-smoke-webcam",
+        video_processor_factory=FireSmokeVideoProcessor,
+        media_stream_constraints={
+            "video": True,
+            "audio": False
+        },
+        async_processing=True
+    )
 
-                st.progress(probability)
-
-
-            # ==================================================
-            # 9. GRAD-CAM VISUALIZATION
-            # ==================================================
-
-            st.divider()
-
-            st.subheader("Grad-CAM Visualization")
-
-            heatmap = generate_gradcam(
-                image_batch,
-                predicted_class
-            )
-
-            heatmap = cv2.resize(
-                heatmap,
-                IMG_SIZE
-            )
-
-            heatmap_uint8 = np.uint8(
-                255 * heatmap
-            )
-
-            colored_heatmap = cv2.applyColorMap(
-                heatmap_uint8,
-                cv2.COLORMAP_JET
-            )
-
-            colored_heatmap = cv2.cvtColor(
-                colored_heatmap,
-                cv2.COLOR_BGR2RGB
-            )
-
-            overlay = cv2.addWeighted(
-                image_array.astype(np.uint8),
-                0.6,
-                colored_heatmap,
-                0.4,
-                0
-            )
-
-            col1, col2, col3 = st.columns(3)
-
-            with col1:
-
-                st.image(
-                    resized_image,
-                    caption="Original Image",
-                    use_container_width=True
-                )
-
-            with col2:
-
-                st.image(
-                    heatmap_uint8,
-                    caption="Grad-CAM Heatmap",
-                    clamp=True,
-                    use_container_width=True
-                )
-
-            with col3:
-
-                st.image(
-                    overlay,
-                    caption="Grad-CAM Overlay",
-                    use_container_width=True
-                )
-
-            st.info(
-                "Grad-CAM highlights image regions that contributed "
-                "to the model's prediction. It does not guarantee "
-                "that the prediction is correct."
-            )
-
-        except Exception as error:
-
-            st.error(
-                "An error occurred while analyzing the image."
-            )
-
-            st.exception(error)
+    st.caption(
+        "The model analyzes selected frames and displays "
+        "the latest classification."
+    )
 
 
-# ==================================================
-# 10. FOOTER
-# ==================================================
+# =========================================================
+# SAFETY INFORMATION
+# =========================================================
+
+st.divider()
+
+st.header("🛡️ Fire Safety Tips")
+
+st.subheader("What to do during a fire emergency")
+
+st.markdown("""
+1. **Call Fire Services:** Dial **101** or the national emergency number **112** in India.
+
+2. **Evacuate immediately:** Leave the building using the nearest safe exit.
+
+3. **Avoid elevators:** Use the stairs during a fire emergency.
+
+4. **Stay low:** If there is heavy smoke, get close to the floor while moving towards an exit.
+
+5. **Cover your nose and mouth:** Use a cloth to reduce smoke inhalation while escaping.
+
+6. **Close doors behind you:** If safe to do so, close doors as you leave to help slow the spread of smoke and fire.
+
+7. **Do not re-enter:** Never go back into a burning building to collect belongings.
+
+8. **Warn others:** Alert people nearby while moving to safety.
+
+9. **Avoid electrical hazards:** Never pour water on electrical equipment that may still be live.
+
+10. **Wait for firefighters:** Follow instructions from emergency personnel.
+
+11. **Do not fight a large fire:** Use a fire extinguisher only if you are trained, the fire is small, and you have a clear escape route.
+""")
+
+st.subheader("Emergency Contact Numbers")
+
+st.markdown("""
+- 🚒 **Fire Services:** 101
+- 🚨 **National Emergency Response:** 112
+""")
+
+
+# =========================================================
+# FOOTER
+# =========================================================
 
 st.divider()
 
 st.caption(
-    "Fire and Smoke Detection | VGG16 | TensorFlow | Grad-CAM"
+    "Fire & Smoke Detection System | VGG16 Transfer Learning | "
+    "TensorFlow | Grad-CAM | Streamlit"
 )
