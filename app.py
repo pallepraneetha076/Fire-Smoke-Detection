@@ -1,6 +1,7 @@
 import os
 import hashlib
 import urllib.request
+from collections import deque
 
 import streamlit as st
 import tensorflow as tf
@@ -10,6 +11,7 @@ import cv2
 from PIL import Image
 from tensorflow.keras.applications.vgg16 import preprocess_input
 from tensorflow.keras.models import Model
+from streamlit_webrtc import webrtc_streamer, VideoTransformerBase
 
 
 # =========================================================
@@ -450,6 +452,104 @@ def display_gradcam(image, class_index):
 
 
 # =========================================================
+# WEBCAM PROCESSOR
+# =========================================================
+
+class FireSmokeVideoProcessor(VideoTransformerBase):
+
+    def __init__(self):
+
+        self.history = deque(maxlen=5)
+        self.last_prediction = "Waiting..."
+        self.last_confidence = 0.0
+        self.frame_count = 0
+
+    def transform(self, frame):
+
+        img = frame.to_ndarray(format="bgr24")
+        self.frame_count += 1
+
+        if self.frame_count % 10 == 0:
+
+            try:
+                rgb = cv2.cvtColor(
+                    img,
+                    cv2.COLOR_BGR2RGB
+                )
+
+                pil_image = Image.fromarray(rgb)
+
+                predicted_class, confidence, _ = predict_image(
+                    pil_image
+                )
+
+                self.history.append(
+                    (predicted_class, confidence)
+                )
+
+                recent = list(self.history)[-3:]
+
+                if len(recent) == 3:
+
+                    same_class = all(
+                        item[0] == predicted_class
+                        for item in recent
+                    )
+
+                    confident = all(
+                        item[1] >= 65
+                        for item in recent
+                    )
+
+                    if same_class and confident:
+                        self.last_prediction = predicted_class
+                        self.last_confidence = confidence
+
+                else:
+                    self.last_prediction = predicted_class
+                    self.last_confidence = confidence
+
+            except Exception:
+                pass
+
+        if self.last_prediction == "Fire":
+            label = "FIRE DETECTED"
+            color = (0, 0, 255)
+
+        elif self.last_prediction == "Smoke":
+            label = "SMOKE DETECTED"
+            color = (0, 165, 255)
+
+        elif self.last_prediction == "Neutral":
+            label = "NORMAL"
+            color = (0, 200, 100)
+
+        else:
+            label = "ANALYZING..."
+            color = (255, 255, 255)
+
+        cv2.rectangle(
+            img,
+            (10, 10),
+            (440, 65),
+            (15, 30, 50),
+            -1
+        )
+
+        cv2.putText(
+            img,
+            f"{label} | {self.last_confidence:.1f}%",
+            (20, 45),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            color,
+            2
+        )
+
+        return img
+
+
+# =========================================================
 # APPLICATION HEADER
 # =========================================================
 
@@ -492,7 +592,7 @@ st.header("Detection Mode")
 
 mode = st.radio(
     "Select Detection Mode",
-    ["Image Upload"],
+    ["Image Upload", "Live Webcam Detection"],
     horizontal=True
 )
 
@@ -580,6 +680,30 @@ if mode == "Image Upload":
                 analyzed_image,
                 CLASS_NAMES.index(predicted_class)
             )
+
+
+# =========================================================
+# WEBCAM
+# =========================================================
+
+elif mode == "Live Webcam Detection":
+
+    st.header("Live Webcam Detection")
+
+    webrtc_streamer(
+        key="fire-smoke-webcam",
+        video_processor_factory=FireSmokeVideoProcessor,
+        media_stream_constraints={
+            "video": True,
+            "audio": False
+        },
+        async_processing=True
+    )
+
+    st.caption(
+        "The model analyzes selected frames and displays "
+        "the latest classification."
+    )
 
 
 # =========================================================
