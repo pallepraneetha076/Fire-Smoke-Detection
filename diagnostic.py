@@ -1,9 +1,12 @@
 import streamlit as st
+import sys
 
-st.title("Deployment Diagnostic")
-st.success("Streamlit is running successfully!")
+st.title("TensorFlow Deployment Test")
+st.write("Python:", sys.version)
 
-st.write("Python version:", __import__("sys").version)
-st.write("Streamlit version:", st.__version__)
+st.write("Importing TensorFlow...")
 
-st.info("TensorFlow is intentionally not imported in this test.")
+import tensorflow as tf
+
+st.success("TensorFlow imported successfully!")
+st.write("TensorFlow version:", tf.__version__)
