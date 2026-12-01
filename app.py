@@ -9,7 +9,6 @@ import numpy as np
 import cv2
 
 from PIL import Image
-from tensorflow.keras.applications.vgg16 import preprocess_input
 from tensorflow.keras.models import Model
 from streamlit_webrtc import webrtc_streamer, VideoTransformerBase
 
@@ -178,6 +177,7 @@ EXPECTED_SHA256 = (
 )
 
 CLASS_NAMES = ["Fire", "Neutral", "Smoke"]
+
 IMG_SIZE = (224, 224)
 
 
@@ -186,10 +186,15 @@ IMG_SIZE = (224, 224)
 # =========================================================
 
 def verify_sha256(file_path):
+
     sha256 = hashlib.sha256()
 
     with open(file_path, "rb") as file:
-        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+
+        for chunk in iter(
+            lambda: file.read(1024 * 1024),
+            b""
+        ):
             sha256.update(chunk)
 
     return sha256.hexdigest()
@@ -199,13 +204,22 @@ def verify_sha256(file_path):
 def load_model():
 
     if not os.path.exists(MODEL_PATH):
+
         with st.spinner("Downloading VGG16 model..."):
-            urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
+
+            urllib.request.urlretrieve(
+                MODEL_URL,
+                MODEL_PATH
+            )
 
     actual_hash = verify_sha256(MODEL_PATH)
 
     if actual_hash != EXPECTED_SHA256:
-        raise ValueError("Model verification failed.")
+
+        raise ValueError(
+            "Model verification failed. "
+            "The downloaded model does not match the expected SHA256."
+        )
 
     return tf.keras.models.load_model(
         MODEL_PATH,
@@ -214,9 +228,11 @@ def load_model():
 
 
 try:
+
     model = load_model()
 
 except Exception as error:
+
     st.error(f"Unable to load model: {error}")
     st.stop()
 
@@ -226,12 +242,14 @@ except Exception as error:
 # =========================================================
 
 try:
+
     base_model = next(
         layer for layer in model.layers
         if isinstance(layer, tf.keras.Model)
     )
 
     base_index = model.layers.index(base_model)
+
     classifier_layers = model.layers[base_index + 1:]
 
     conv_layer = base_model.get_layer("block5_conv3")
@@ -247,6 +265,7 @@ try:
     )
 
 except Exception as error:
+
     st.error(f"Unable to initialize Grad-CAM: {error}")
     st.stop()
 
@@ -258,7 +277,11 @@ except Exception as error:
 def prepare_image(image):
 
     image = image.convert("RGB").resize(IMG_SIZE)
-    array = np.array(image, dtype=np.float32)
+
+    array = np.array(
+        image,
+        dtype=np.float32
+    )
 
     return np.expand_dims(array, axis=0)
 
@@ -277,25 +300,26 @@ def predict_image(image):
     )[0]
 
     predicted_index = int(np.argmax(predictions))
+
     predicted_class = CLASS_NAMES[predicted_index]
+
     confidence = float(predictions[predicted_index]) * 100
 
     return predicted_class, confidence, predictions
 
 
 # =========================================================
-# GRAD-CAM GENERATION
+# UPDATED GRAD-CAM GENERATION
 # =========================================================
 
 def generate_gradcam(image, class_index):
 
     raw_image = prepare_image(image)
-    vgg_input = preprocess_input(raw_image.copy())
 
     with tf.GradientTape() as tape:
 
         conv_outputs = feature_extractor(
-            vgg_input,
+            raw_image,
             training=False
         )
 
@@ -307,7 +331,11 @@ def generate_gradcam(image, class_index):
         )
 
         for layer in classifier_layers:
-            x = layer(x, training=False)
+
+            x = layer(
+                x,
+                training=False
+            )
 
         class_score = x[:, class_index]
 
@@ -317,9 +345,9 @@ def generate_gradcam(image, class_index):
     )
 
     if gradients is None:
+
         raise ValueError(
-            "Grad-CAM gradients are unavailable. "
-            "Check the saved model architecture."
+            "Grad-CAM gradients are unavailable."
         )
 
     weights = tf.reduce_mean(
@@ -333,16 +361,22 @@ def generate_gradcam(image, class_index):
         axis=-1
     )[0]
 
-    heatmap = tf.maximum(heatmap, 0)
+    heatmap = tf.maximum(
+        heatmap,
+        0
+    )
 
     max_value = tf.reduce_max(heatmap)
 
     if float(max_value.numpy()) <= 1e-10:
+
         raise ValueError(
-            "Grad-CAM produced an empty heatmap."
+            "Grad-CAM heatmap is empty. "
+            "Further model-gradient inspection is required."
         )
 
     heatmap = heatmap / max_value
+
     heatmap = heatmap.numpy()
 
     heatmap = cv2.resize(
@@ -350,7 +384,9 @@ def generate_gradcam(image, class_index):
         (image.width, image.height)
     )
 
-    heatmap = np.uint8(255 * heatmap)
+    heatmap = np.uint8(
+        255 * heatmap
+    )
 
     colored_heatmap = cv2.applyColorMap(
         heatmap,
@@ -362,7 +398,9 @@ def generate_gradcam(image, class_index):
         cv2.COLOR_BGR2RGB
     )
 
-    original = np.array(image.convert("RGB"))
+    original = np.array(
+        image.convert("RGB")
+    )
 
     overlay = cv2.addWeighted(
         original,
@@ -379,24 +417,43 @@ def generate_gradcam(image, class_index):
 # DISPLAY RESULTS
 # =========================================================
 
-def display_result(predicted_class, confidence, predictions):
+def display_result(
+    predicted_class,
+    confidence,
+    predictions
+):
 
     if predicted_class == "Fire":
-        st.error(f"🔥 FIRE DETECTED — {confidence:.2f}% model score")
+
+        st.error(
+            f"🔥 FIRE DETECTED — {confidence:.2f}% model score"
+        )
 
     elif predicted_class == "Smoke":
-        st.warning(f"💨 SMOKE DETECTED — {confidence:.2f}% model score")
+
+        st.warning(
+            f"💨 SMOKE DETECTED — {confidence:.2f}% model score"
+        )
 
     else:
-        st.success(f"✓ NORMAL / NEUTRAL — {confidence:.2f}% model score")
+
+        st.success(
+            f"✓ NORMAL / NEUTRAL — {confidence:.2f}% model score"
+        )
 
     st.subheader("Class Confidence")
 
-    for name, score in zip(CLASS_NAMES, predictions):
+    for name, score in zip(
+        CLASS_NAMES,
+        predictions
+    ):
 
         percentage = float(score) * 100
 
-        st.write(f"**{name}: {percentage:.2f}%**")
+        st.write(
+            f"**{name}: {percentage:.2f}%**"
+        )
+
         st.progress(float(score))
 
     st.caption(
@@ -413,6 +470,7 @@ def display_gradcam(image, class_index):
     st.subheader("Grad-CAM Explainability")
 
     try:
+
         heatmap, overlay = generate_gradcam(
             image,
             class_index
@@ -421,6 +479,7 @@ def display_gradcam(image, class_index):
         col1, col2, col3 = st.columns(3)
 
         with col1:
+
             st.image(
                 image,
                 caption="Original Image",
@@ -428,6 +487,7 @@ def display_gradcam(image, class_index):
             )
 
         with col2:
+
             st.image(
                 heatmap,
                 caption="Grad-CAM Heatmap",
@@ -435,6 +495,7 @@ def display_gradcam(image, class_index):
             )
 
         with col3:
+
             st.image(
                 overlay,
                 caption="Grad-CAM Overlay",
@@ -448,7 +509,10 @@ def display_gradcam(image, class_index):
         )
 
     except Exception as error:
-        st.error(f"Grad-CAM could not be generated: {error}")
+
+        st.error(
+            f"Grad-CAM could not be generated: {error}"
+        )
 
 
 # =========================================================
@@ -460,18 +524,25 @@ class FireSmokeVideoProcessor(VideoTransformerBase):
     def __init__(self):
 
         self.history = deque(maxlen=5)
+
         self.last_prediction = "Waiting..."
+
         self.last_confidence = 0.0
+
         self.frame_count = 0
 
     def transform(self, frame):
 
-        img = frame.to_ndarray(format="bgr24")
+        img = frame.to_ndarray(
+            format="bgr24"
+        )
+
         self.frame_count += 1
 
         if self.frame_count % 10 == 0:
 
             try:
+
                 rgb = cv2.cvtColor(
                     img,
                     cv2.COLOR_BGR2RGB
@@ -502,30 +573,43 @@ class FireSmokeVideoProcessor(VideoTransformerBase):
                     )
 
                     if same_class and confident:
+
                         self.last_prediction = predicted_class
+
                         self.last_confidence = confidence
 
                 else:
+
                     self.last_prediction = predicted_class
+
                     self.last_confidence = confidence
 
             except Exception:
+
                 pass
 
         if self.last_prediction == "Fire":
+
             label = "FIRE DETECTED"
+
             color = (0, 0, 255)
 
         elif self.last_prediction == "Smoke":
+
             label = "SMOKE DETECTED"
+
             color = (0, 165, 255)
 
         elif self.last_prediction == "Neutral":
+
             label = "NORMAL"
+
             color = (0, 200, 100)
 
         else:
+
             label = "ANALYZING..."
+
             color = (255, 255, 255)
 
         cv2.rectangle(
@@ -553,7 +637,9 @@ class FireSmokeVideoProcessor(VideoTransformerBase):
 # APPLICATION HEADER
 # =========================================================
 
-st.title("🔥 Fire & Smoke Detection System")
+st.title(
+    "🔥 Fire & Smoke Detection System"
+)
 
 st.write(
     "An AI-based fire and smoke classification application "
@@ -572,13 +658,25 @@ st.caption(
 col1, col2, col3 = st.columns(3)
 
 with col1:
-    st.metric("AI Architecture", "VGG16")
+
+    st.metric(
+        "AI Architecture",
+        "VGG16"
+    )
 
 with col2:
-    st.metric("Framework", "TensorFlow")
+
+    st.metric(
+        "Framework",
+        "TensorFlow"
+    )
 
 with col3:
-    st.metric("Explainability", "Grad-CAM")
+
+    st.metric(
+        "Explainability",
+        "Grad-CAM"
+    )
 
 
 st.divider()
@@ -592,7 +690,10 @@ st.header("Detection Mode")
 
 mode = st.radio(
     "Select Detection Mode",
-    ["Image Upload", "Live Webcam Detection"],
+    [
+        "Image Upload",
+        "Live Webcam Detection"
+    ],
     horizontal=True
 )
 
@@ -616,12 +717,16 @@ if mode == "Image Upload":
 
     if uploaded_file is not None:
 
-        image = Image.open(uploaded_file).convert("RGB")
+        image = Image.open(
+            uploaded_file
+        ).convert("RGB")
 
         col1, col2 = st.columns([1.2, 1])
 
         with col1:
+
             st.subheader("Uploaded Image")
+
             st.image(
                 image,
                 use_container_width=True
@@ -631,9 +736,17 @@ if mode == "Image Upload":
 
             st.subheader("Image Information")
 
-            st.write(f"**Width:** {image.width} pixels")
-            st.write(f"**Height:** {image.height} pixels")
-            st.write(f"**Format:** {uploaded_file.type}")
+            st.write(
+                f"**Width:** {image.width} pixels"
+            )
+
+            st.write(
+                f"**Height:** {image.height} pixels"
+            )
+
+            st.write(
+                f"**Format:** {uploaded_file.type}"
+            )
 
             if st.button(
                 "🔍 Analyze Image",
@@ -666,6 +779,7 @@ if mode == "Image Upload":
             analyzed_image = st.session_state["analyzed_image"]
 
             st.divider()
+
             st.header("Detection Results")
 
             display_result(
@@ -714,7 +828,9 @@ st.divider()
 
 st.header("🛡️ Fire Safety Tips")
 
-st.subheader("What to do during a fire emergency")
+st.subheader(
+    "What to do during a fire emergency"
+)
 
 st.markdown("""
 1. **Call Fire Services:** Dial **101** or the national emergency number **112** in India.
@@ -740,7 +856,9 @@ st.markdown("""
 11. **Do not fight a large fire:** Use a fire extinguisher only if you are trained, the fire is small, and you have a clear escape route.
 """)
 
-st.subheader("Emergency Contact Numbers")
+st.subheader(
+    "Emergency Contact Numbers"
+)
 
 st.markdown("""
 - 🚒 **Fire Services:** 101

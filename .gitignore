@@ -1,0 +1,4 @@
+__pycache__/
+*.py[cod]
+fire_smoke_detection_model.keras
+app_full_backup.py
