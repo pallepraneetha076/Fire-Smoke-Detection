@@ -1,19 +1,9 @@
 import streamlit as st
 
 st.title("Deployment Diagnostic")
+st.success("Streamlit is running successfully!")
 
-st.write("Step 1: Streamlit loaded")
+st.write("Python version:", __import__("sys").version)
+st.write("Streamlit version:", st.__version__)
 
-import numpy as np
-st.write("Step 2: NumPy loaded")
-
-import tensorflow as tf
-st.write("Step 3: TensorFlow loaded", tf.__version__)
-
-import cv2
-st.write("Step 4: OpenCV loaded", cv2.__version__)
-
-from streamlit_webrtc import webrtc_streamer, VideoTransformerBase
-st.write("Step 5: WebRTC loaded")
-
-st.success("All diagnostic imports completed successfully.")
+st.info("TensorFlow is intentionally not imported in this test.")
